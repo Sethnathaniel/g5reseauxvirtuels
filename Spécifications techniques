@@ -1,0 +1,85 @@
+----------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------
+
+Objectif
+
+Déployer sur Kubernetes une chaîne de services HTTP composée d'un proxy de filtrage, d'un équilibreur de charge et de deux serveurs web. Les requêtes interdites sont rejetées par le proxy et ne vont pas plus loin.
+
+----------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------
+
+Architecture
+
+Client (curl)
+   │  http://<node>:30080/?id=test1
+   ▼
+┌─────────────────── Cluster Kubernetes ───────────────────┐
+│  [Service NodePort]                                      │
+│         ▼                                                │
+│  Proxy de filtrage (Nginx) ──✖ 403 si requête interdite  │
+│         ▼  [Service ClusterIP]                           │
+│  Load balancer (HAProxy, round-robin)                    │
+│         ├──► [Service ClusterIP] ──► Web 1 (Nginx)       │
+│         └──► [Service ClusterIP] ──► Web 2 (Nginx)       │
+└──────────────────────────────────────────────────────────┘
+
+----------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------
+
+Technologies
+
+Élément	                                          Technologie	                            Image	                              Rôle
+Orchestration	                                    Kubernetes (Minikube)	                  —	                                  Déploiement et réseau
+Proxy de filtrage	                                Nginx	                                  nginx:1.30.9-alpine	                Filtrer et relayer les requêtes
+Équilibreur de charge	                            HAProxy (LTS)	                          haproxy:3.4.9-alpine	              Répartir les requêtes
+Serveurs web	                                    Nginx (×2)	                            nginx:1.30.9-alpine	                Répondre WEB1 ou WEB2
+Client de test	                                  curl, Bash	                            —	                                  Générer les requêtes
+
+La réponse suit le chemin inverse jusqu'au client.
+
+Requête bloquée
+Client : envoie par exemple GET /admin?id=test2.
+Service NodePort : transmet au proxy.
+Proxy de filtrage : répond 403 Forbidden et journalise le refus.
+
+HAProxy et les serveurs web ne reçoivent rien.
+
+Règles de filtrage
+Règle	Condition	Résultat
+Chemin interdit	URL commençant par /admin	403
+Méthode interdite	DELETE	403
+User-Agent interdit	contient badbot	403
+Politique d'équilibrage
+
+Round-robin : HAProxy distribue les requêtes à tour de rôle entre les serveurs disponibles.
+
+----------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------
+
+Journalisation
+
+Chaque composant écrit ses logs d'accès sur la sortie standard, avec l'URL complète et ses paramètres. Le paramètre id permet de suivre une requête :
+
+bash
+kubectl logs deployment/<composant> | grep "id=test1"
+Plan de tests
+Test	Commande	Résultat attendu
+Requête autorisée	curl -i "http://<node>:30080/?id=test1"	200, WEB1 ou WEB2, test1 présent dans le proxy, HAProxy et le serveur choisi
+Requête bloquée	curl -i "http://<node>:30080/admin?id=test2"	403, test2 présent uniquement dans le proxy
+Répartition	for i in $(seq 1 6); do curl "http://<node>:30080/?id=serie$i"; done	Réponses de WEB1 et de WEB2
+
+<node> correspond à l'adresse donnée par minikube ip. Avec le pilote Docker sur macOS ou Windows, utiliser l'URL fournie par minikube service <service-proxy> -n <namespace> --url.
+
+----------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------
+
+Structure prévue du dépôt
+.
+├── README.md
+├── k8s/
+│   ├── namespace.yaml
+│   ├── proxy.yaml
+│   ├── loadbalancer.yaml
+│   ├── web1.yaml
+│   └── web2.yaml
+└── scripts/
+    └── test.sh
+
+Chaque fichier de composant regroupe son ConfigMap, son Deployment et son Service.
+
+----------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------

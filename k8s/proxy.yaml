@@ -1,0 +1,97 @@
+apiVersion: v1
+kind: ConfigMap
+metadata:
+  name: proxy-config
+  namespace: http-chain
+data:
+  nginx.conf: |
+    worker_processes auto;
+
+    events {}
+
+    http {
+        # Logs d'accès sur stdout avec l'URL complète et ses paramètres (?id=...)
+        log_format proxy_log '[$time_local] [PROXY] "$request" status=$status upstream=$upstream_addr ua="$http_user_agent"';
+        access_log /dev/stdout proxy_log;
+        error_log  /dev/stderr warn;
+
+        server {
+            listen 80;
+
+            # Résolution DNS interne Kubernetes (permet de démarrer avant le Load Balancer)
+            resolver kube-dns.kube-system.svc.cluster.local valid=10s ipv6=off;
+
+            # Règle 1 : 
+            if ($request_method = DELETE) {
+                return 403 "403 Forbidden - Methode DELETE interdite\n";
+            }
+
+            # Règle 2 : 
+            if ($http_user_agent ~* "badbot") {
+                return 403 "403 Forbidden - User-Agent interdit\n";
+            }
+
+            # Règle 3 : 
+            location ^~ /admin {
+                return 403 "403 Forbidden - Chemin /admin interdit\n";
+            }
+
+            # Requêtes autorisées : relais vers le Service ClusterIP du Load Balancer (HAProxy)
+            # Note : adapter le nom "lb-svc" si le Service dans k8s/loadbalancer.yaml porte un autre nom.
+            location / {
+                set $lb_upstream "http://lb-svc.http-chain.svc.cluster.local:80";
+                proxy_pass $lb_upstream;
+                proxy_set_header Host $host;
+                proxy_set_header X-Real-IP $remote_addr;
+                proxy_set_header X-Forwarded-For $proxy_add_x_forwarded_for;
+            }
+        }
+    }
+---
+apiVersion: apps/v1
+kind: Deployment
+metadata:
+  name: proxy
+  namespace: http-chain
+  labels:
+    app: proxy
+spec:
+  replicas: 1
+  selector:
+    matchLabels:
+      app: proxy
+  template:
+    metadata:
+      labels:
+        app: proxy
+    spec:
+      containers:
+        - name: proxy
+          image: nginx:1.30.9-alpine
+          imagePullPolicy: IfNotPresent
+          ports:
+            - containerPort: 80
+          volumeMounts:
+            - name: proxy-config-volume
+              mountPath: /etc/nginx/nginx.conf
+              subPath: nginx.conf
+              readOnly: true
+      volumes:
+        - name: proxy-config-volume
+          configMap:
+            name: proxy-config
+---
+apiVersion: v1
+kind: Service
+metadata:
+  name: proxy-svc
+  namespace: http-chain
+spec:
+  type: NodePort
+  selector:
+    app: proxy
+  ports:
+    - name: http
+      port: 80
+      targetPort: 80
+      nodePort: 30080

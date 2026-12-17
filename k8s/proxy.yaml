@@ -10,7 +10,6 @@ data:
     events {}
 
     http {
-        # Logs d'accès sur stdout avec l'URL complète et ses paramètres (?id=...)
         log_format proxy_log '[$time_local] [PROXY] "$request" status=$status upstream=$upstream_addr ua="$http_user_agent"';
         access_log /dev/stdout proxy_log;
         error_log  /dev/stderr warn;
@@ -18,26 +17,21 @@ data:
         server {
             listen 80;
 
-            # Résolution DNS interne Kubernetes (permet de démarrer avant le Load Balancer)
             resolver kube-dns.kube-system.svc.cluster.local valid=10s ipv6=off;
 
-            # Règle 1 : 
             if ($request_method = DELETE) {
                 return 403 "403 Forbidden - Methode DELETE interdite\n";
             }
 
-            # Règle 2 : 
             if ($http_user_agent ~* "badbot") {
                 return 403 "403 Forbidden - User-Agent interdit\n";
             }
 
-            # Règle 3 : 
             location ^~ /admin {
                 return 403 "403 Forbidden - Chemin /admin interdit\n";
             }
 
-            # Requêtes autorisées : relais vers le Service ClusterIP du Load Balancer (HAProxy)
-            # Note : adapter le nom "lb-svc" si le Service dans k8s/loadbalancer.yaml porte un autre nom.
+            # Note : adapter "lb-svc" en fonction du service dans le loadbalancer.
             location / {
                 set $lb_upstream "http://lb-svc.http-chain.svc.cluster.local:80";
                 proxy_pass $lb_upstream;
